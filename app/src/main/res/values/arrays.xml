@@ -28,4 +28,38 @@
         <item>oled_backloggd</item>
         <item>green</item>
     </string-array>
+
+    <string-array name="translate_lang_entries">
+        <item>English</item>
+        <item>Spanish</item>
+        <item>French</item>
+        <item>German</item>
+        <item>Portuguese</item>
+        <item>Italian</item>
+        <item>Japanese</item>
+        <item>Korean</item>
+        <item>Chinese (Simplified)</item>
+        <item>Russian</item>
+        <item>Polish</item>
+        <item>Turkish</item>
+        <item>Dutch</item>
+        <item>Arabic</item>
+    </string-array>
+
+    <string-array name="translate_lang_values" translatable="false">
+        <item>en</item>
+        <item>es</item>
+        <item>fr</item>
+        <item>de</item>
+        <item>pt</item>
+        <item>it</item>
+        <item>ja</item>
+        <item>ko</item>
+        <item>zh-CN</item>
+        <item>ru</item>
+        <item>pl</item>
+        <item>tr</item>
+        <item>nl</item>
+        <item>ar</item>
+    </string-array>
 </resources>

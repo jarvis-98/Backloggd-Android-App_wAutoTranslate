@@ -26,6 +26,8 @@ public final class PageScripts {
     public final String watchPage;
     /** Evaluates to the saved username on the settings page, or null. */
     public final String readUsername;
+    /** Translates visible page text in place via the native bridge. */
+    public final String translatePage;
 
     private PageScripts(Context context) throws IOException {
         String css = read(context, "web/app.css");
@@ -44,6 +46,7 @@ public final class PageScripts {
         logGame = read(context, "web/log-game.js");
         watchPage = read(context, "web/watch-page.js");
         readUsername = read(context, "web/read-username.js");
+        translatePage = read(context, "web/translate-page.js");
     }
 
     /** Reads all scripts; they are a few kilobytes and part of the APK, so this is quick. */

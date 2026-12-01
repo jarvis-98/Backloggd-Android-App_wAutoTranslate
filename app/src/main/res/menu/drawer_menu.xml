@@ -60,6 +60,10 @@
             android:icon="@drawable/ic_drawer_settings"
             android:title="@string/drawer_backloggd_settings" />
         <item
+            android:id="@+id/drawer_auto_translate"
+            android:icon="@drawable/ic_drawer_translate"
+            android:title="@string/drawer_auto_translate_off" />
+        <item
             android:id="@+id/drawer_app_settings"
             android:icon="@drawable/ic_drawer_app_settings"
             android:title="@string/drawer_app_settings" />

@@ -53,6 +53,16 @@
             app:summary="@string/pref_auto_translate_summary"
             app:defaultValue="false" />
 
+        <ListPreference
+            app:iconSpaceReserved="false"
+            app:key="auto_translate_target_lang"
+            app:title="@string/pref_auto_translate_lang_title"
+            app:entries="@array/translate_lang_entries"
+            app:entryValues="@array/translate_lang_values"
+            app:defaultValue="en"
+            app:dependency="auto_translate_enabled"
+            app:useSimpleSummaryProvider="true" />
+
     </PreferenceCategory>
 
     <PreferenceCategory

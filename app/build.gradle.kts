@@ -123,6 +123,7 @@ dependencies {
     implementation(libs.core.splashscreen)
     implementation(libs.jsoup)
     testImplementation(libs.junit)
+    testImplementation(libs.json)
     androidTestImplementation(libs.ext.junit)
     androidTestImplementation(libs.test.runner)
 }
