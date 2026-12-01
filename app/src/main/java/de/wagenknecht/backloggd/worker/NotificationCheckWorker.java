@@ -8,6 +8,7 @@ import android.util.Log;
 import android.webkit.CookieManager;
 
 import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
 import androidx.annotation.StringRes;
 import androidx.annotation.VisibleForTesting;
 import androidx.preference.PreferenceManager;
@@ -19,9 +20,12 @@ import androidx.work.WorkManager;
 import androidx.work.Worker;
 import androidx.work.WorkerParameters;
 
+import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 
 import org.jsoup.Connection;
@@ -38,47 +42,91 @@ public class NotificationCheckWorker extends Worker {
     private static final String TAG = "NotificationCheckWorker";
     public static final String WORK_NAME = "NotificationCheck";
     private static final String PREF_INTERVAL = "notification_interval";
-    private static final String DEFAULT_INTERVAL_MINUTES = "15";
+    private static final long DEFAULT_INTERVAL_MINUTES = 15;
+    private static final long MIN_INTERVAL_MINUTES = 15;
     /** Interval value the settings screen uses for "Never". */
-    private static final long INTERVAL_NEVER = -1;
+    static final long INTERVAL_NEVER = -1;
+    static final int MAX_RETRY_ATTEMPTS = 3;
+    private static final ExecutorService SCHEDULER_EXECUTOR = Executors.newSingleThreadExecutor();
 
     public NotificationCheckWorker(@NonNull Context context, @NonNull WorkerParameters workerParams) {
         super(context, workerParams);
     }
 
-    /** Schedules the periodic check using the interval currently stored in the preferences. */
-    public static void schedule(@NonNull Context context) {
-        String stored = PreferenceManager.getDefaultSharedPreferences(context)
-                .getString(PREF_INTERVAL, DEFAULT_INTERVAL_MINUTES);
-        schedule(context, Long.parseLong(stored));
+    /**
+     * Ensures the periodic check is scheduled using the stored interval without resetting an
+     * already-scheduled timer. Safe to call on every app launch.
+     */
+    public static void ensureScheduled(@NonNull Context context) {
+        Context appContext = context.getApplicationContext();
+        SCHEDULER_EXECUTOR.execute(() -> {
+            long intervalMinutes = readStoredIntervalMinutes(appContext);
+            scheduleWithPolicy(appContext, intervalMinutes, ExistingPeriodicWorkPolicy.KEEP);
+        });
     }
 
     /**
-     * Schedules the periodic check, or cancels it when the user picked "Never". Takes the interval
-     * explicitly because the settings screen has to act on the new value before it is persisted.
+     * Schedules or updates the periodic check, or cancels it when the user picked "Never". Takes
+     * the interval explicitly because the settings screen has to act on the new value before it
+     * is persisted.
      */
     public static void schedule(@NonNull Context context, long intervalMinutes) {
+        scheduleWithPolicy(context.getApplicationContext(), intervalMinutes, ExistingPeriodicWorkPolicy.UPDATE);
+    }
+
+    private static void scheduleWithPolicy(@NonNull Context context, long intervalMinutes,
+                                           @NonNull ExistingPeriodicWorkPolicy policy) {
         if (intervalMinutes == INTERVAL_NEVER) {
             WorkManager.getInstance(context).cancelUniqueWork(WORK_NAME);
             Log.d(TAG, "Notification worker cancelled by user setting.");
             return;
         }
 
+        long effectiveInterval = Math.max(intervalMinutes, MIN_INTERVAL_MINUTES);
         Constraints constraints = new Constraints.Builder()
                 .setRequiredNetworkType(NetworkType.CONNECTED)
                 .build();
 
         PeriodicWorkRequest request =
-                new PeriodicWorkRequest.Builder(NotificationCheckWorker.class, intervalMinutes, TimeUnit.MINUTES)
+                new PeriodicWorkRequest.Builder(NotificationCheckWorker.class, effectiveInterval, TimeUnit.MINUTES)
                         .setConstraints(constraints)
                         .build();
 
-        WorkManager.getInstance(context).enqueueUniquePeriodicWork(
-                WORK_NAME,
-                ExistingPeriodicWorkPolicy.UPDATE,
-                request);
+        WorkManager.getInstance(context).enqueueUniquePeriodicWork(WORK_NAME, policy, request);
 
-        Log.d(TAG, "Notification worker scheduled for every " + intervalMinutes + " minutes.");
+        Log.d(TAG, "Notification worker scheduled (" + policy + ") for every " + effectiveInterval + " minutes.");
+    }
+
+    private static long readStoredIntervalMinutes(@NonNull Context context) {
+        String stored = PreferenceManager.getDefaultSharedPreferences(context)
+                .getString(PREF_INTERVAL, String.valueOf(DEFAULT_INTERVAL_MINUTES));
+        return parseIntervalMinutes(stored);
+    }
+
+    @VisibleForTesting
+    public static long parseIntervalMinutes(@Nullable String raw) {
+        if (raw == null) {
+            return DEFAULT_INTERVAL_MINUTES;
+        }
+        try {
+            long value = Long.parseLong(raw.trim());
+            if (value == INTERVAL_NEVER) {
+                return INTERVAL_NEVER;
+            }
+            return Math.max(value, MIN_INTERVAL_MINUTES);
+        } catch (NumberFormatException e) {
+            return DEFAULT_INTERVAL_MINUTES;
+        }
+    }
+
+    @VisibleForTesting
+    static boolean shouldRetryStatus(int statusCode, int runAttemptCount) {
+        return BackloggdRequest.isRetryableStatus(statusCode) && shouldRetryAttempt(runAttemptCount);
+    }
+
+    @VisibleForTesting
+    static boolean shouldRetryAttempt(int runAttemptCount) {
+        return runAttemptCount < MAX_RETRY_ATTEMPTS;
     }
 
     @NonNull
@@ -104,10 +152,17 @@ public class NotificationCheckWorker extends Worker {
                     .forUrl(getApplicationContext(), NOTIFICATION_URL, cookies)
                     .execute();
             int statusCode = response.statusCode();
+            if (statusCode == 401 || statusCode == 403 || BackloggdRequest.isLoginRedirect(response)) {
+                Log.w(TAG, "Session expired or unauthorized while checking notifications (status "
+                        + statusCode + ").");
+                return Result.failure();
+            }
             if (statusCode != 200) {
                 Log.w(TAG, "Notifications request returned status " + statusCode + ". Body excerpt: "
                         + response.body().substring(0, Math.min(500, response.body().length())));
-                return Result.retry();
+                return shouldRetryStatus(statusCode, getRunAttemptCount())
+                        ? Result.retry()
+                        : Result.failure();
             }
             Document doc = response.parse();
 
@@ -142,8 +197,11 @@ public class NotificationCheckWorker extends Worker {
 
             return Result.success();
 
+        } catch (IOException e) {
+            Log.w(TAG, "Network error while checking notifications (attempt " + getRunAttemptCount() + ").", e);
+            return shouldRetryAttempt(getRunAttemptCount()) ? Result.retry() : Result.failure();
         } catch (Exception e) {
-            Log.e(TAG, "Failed to fetch or parse notifications page.", e);
+            Log.e(TAG, "Failed to parse notifications page.", e);
             return Result.failure();
         }
     }

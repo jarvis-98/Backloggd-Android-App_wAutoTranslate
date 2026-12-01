@@ -31,6 +31,33 @@ public final class UsernameHelper {
         void onResult(@Nullable String username);
     }
 
+    /** Distinguishes an expired/missing session from a transient network failure. */
+    public static final class FetchResult {
+        public enum Status {
+            SUCCESS,
+            NOT_LOGGED_IN,
+            TRANSIENT_ERROR,
+            PERMANENT_ERROR
+        }
+
+        public final Status status;
+        @Nullable
+        public final String username;
+
+        private FetchResult(@NonNull Status status, @Nullable String username) {
+            this.status = status;
+            this.username = username;
+        }
+
+        static FetchResult success(@NonNull String username) {
+            return new FetchResult(Status.SUCCESS, username);
+        }
+
+        static FetchResult error(@NonNull Status status) {
+            return new FetchResult(status, null);
+        }
+    }
+
     private UsernameHelper() {}
 
     @Nullable
@@ -66,34 +93,49 @@ public final class UsernameHelper {
     @WorkerThread
     @Nullable
     public static String fetchSync(@NonNull Context context) {
+        return fetchSyncResult(context).username;
+    }
+
+    @WorkerThread
+    @NonNull
+    public static FetchResult fetchSyncResult(@NonNull Context context) {
         String cookies = CookieManager.getInstance().getCookie(BACKLOGGD_URL);
         if (cookies == null || cookies.isEmpty()) {
             Log.d(TAG, "No cookies, user not logged in.");
-            return null;
+            return FetchResult.error(FetchResult.Status.NOT_LOGGED_IN);
         }
         try {
             Connection.Response response = BackloggdRequest
                     .forUrl(context, SETTINGS_URL, cookies)
                     .execute();
-            if (response.statusCode() != 200) {
-                Log.w(TAG, "Settings page returned status " + response.statusCode());
-                return null;
+            int statusCode = response.statusCode();
+            if (statusCode == 401 || statusCode == 403 || BackloggdRequest.isLoginRedirect(response)) {
+                Log.w(TAG, "Settings request was not authenticated (status " + statusCode + ").");
+                return FetchResult.error(FetchResult.Status.NOT_LOGGED_IN);
+            }
+            if (statusCode != 200) {
+                Log.w(TAG, "Settings page returned status " + statusCode);
+                return FetchResult.error(BackloggdRequest.isRetryableStatus(statusCode)
+                        ? FetchResult.Status.TRANSIENT_ERROR
+                        : FetchResult.Status.PERMANENT_ERROR);
             }
             Document doc = response.parse();
             Element usernameInput = doc.selectFirst("input#user_username");
             if (usernameInput == null) {
                 Log.w(TAG, "Username input not found on settings page.");
-                return null;
+                return FetchResult.error(FetchResult.Status.PERMANENT_ERROR);
             }
             String username = usernameInput.val();
-            if (username == null || username.isEmpty()) return null;
+            if (username == null || username.isEmpty()) {
+                return FetchResult.error(FetchResult.Status.PERMANENT_ERROR);
+            }
 
             setCached(context, username);
             Log.d(TAG, "Fetched and saved username: " + username);
-            return username;
+            return FetchResult.success(username);
         } catch (IOException e) {
             Log.e(TAG, "Failed to fetch settings page.", e);
-            return null;
+            return FetchResult.error(FetchResult.Status.TRANSIENT_ERROR);
         }
     }
 

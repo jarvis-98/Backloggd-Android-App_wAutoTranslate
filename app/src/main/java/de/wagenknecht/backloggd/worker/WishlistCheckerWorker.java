@@ -35,6 +35,8 @@ import java.util.Date;
 import java.util.List;
 import java.util.Locale;
 import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 
 import de.wagenknecht.backloggd.R;
@@ -55,6 +57,8 @@ public class WishlistCheckerWorker extends Worker {
     private static final String GAMES_CONTAINER_ID = "user_games";
     /** The site shows 40 games a page; this covers wishlists of up to 400 games this year. */
     private static final int MAX_PAGES = 10;
+    static final int MAX_RETRY_ATTEMPTS = 3;
+    private static final ExecutorService SCHEDULER_EXECUTOR = Executors.newSingleThreadExecutor();
     /** Offline at the reminder time, the check waits for a connection instead of failing. */
     private static final Constraints NEEDS_NETWORK = new Constraints.Builder()
             .setRequiredNetworkType(NetworkType.CONNECTED)
@@ -99,11 +103,32 @@ public class WishlistCheckerWorker extends Worker {
         String username = UsernameHelper.getCached(context);
         if (username == null) {
             Log.d(TAG, "Username not cached, fetching it from the settings page.");
-            username = UsernameHelper.fetchSync(context);
+            UsernameHelper.FetchResult usernameResult = UsernameHelper.fetchSyncResult(context);
+            switch (usernameResult.status) {
+                case SUCCESS:
+                    username = usernameResult.username;
+                    break;
+                case NOT_LOGGED_IN:
+                    Log.w(TAG, "User session is not authenticated. Trying again tomorrow.");
+                    scheduleNextWorker(context);
+                    return Result.success();
+                case TRANSIENT_ERROR:
+                    if (shouldRetryAttempt(getRunAttemptCount())) {
+                        Log.w(TAG, "Transient error determining username (attempt " + getRunAttemptCount() + "). Retrying.");
+                        return Result.retry();
+                    }
+                    Log.e(TAG, "Exhausted retries determining username. Rescheduling for tomorrow.");
+                    scheduleNextWorker(context);
+                    return Result.failure();
+                case PERMANENT_ERROR:
+                default:
+                    Log.e(TAG, "Could not determine username permanently. Rescheduling for tomorrow.");
+                    scheduleNextWorker(context);
+                    return Result.failure();
+            }
         }
         if (username == null) {
-            Log.w(TAG, "Could not determine the username. Retrying in 30 minutes.");
-            scheduleRetry(context, 30, TimeUnit.MINUTES);
+            scheduleNextWorker(context);
             return Result.failure();
         }
 
@@ -121,10 +146,20 @@ public class WishlistCheckerWorker extends Worker {
                         .forUrl(context, pageUrl, cookies)
                         .execute();
                 int statusCode = wishlistResponse.statusCode();
+                if (statusCode == 401 || statusCode == 403 || BackloggdRequest.isLoginRedirect(wishlistResponse)) {
+                    Log.w(TAG, "Session expired or unauthorized checking wishlist (status " + statusCode
+                            + "). Rescheduling for tomorrow.");
+                    scheduleNextWorker(context);
+                    return Result.failure();
+                }
                 if (statusCode != 200) {
                     Log.w(TAG, "Wishlist request returned status " + statusCode + ". Body excerpt: "
                             + wishlistResponse.body().substring(0, Math.min(500, wishlistResponse.body().length())));
-                    return Result.retry();
+                    if (shouldRetryStatus(statusCode, getRunAttemptCount())) {
+                        return Result.retry();
+                    }
+                    scheduleNextWorker(context);
+                    return Result.failure();
                 }
                 Document doc = wishlistResponse.parse();
                 if (pages == 0 && doc.getElementById(GAMES_CONTAINER_ID) == null) {
@@ -141,13 +176,16 @@ public class WishlistCheckerWorker extends Worker {
             if (games.isEmpty()) {
                 Log.d(TAG, "No games found on the wishlist page for the current year.");
             } else {
+                Calendar today = Calendar.getInstance();
+                SimpleDateFormat formatWithComma = new SimpleDateFormat("MMM dd, yyyy", Locale.ENGLISH);
+                SimpleDateFormat formatWithoutComma = new SimpleDateFormat("MMM dd yyyy", Locale.ENGLISH);
+                SharedPreferences releasePrefs = context.getSharedPreferences("wishlist_release_dates", Context.MODE_PRIVATE);
                 for (WishlistGame game : games) {
                     String gameTitle = game.title;
                     String releaseDateStr = game.releaseDate;
                     String imageUrl = game.imageUrl;
 
-                    if (isReleasedToday(releaseDateStr)) {
-                        SharedPreferences releasePrefs = context.getSharedPreferences("wishlist_release_dates", Context.MODE_PRIVATE);
+                    if (isReleasedToday(releaseDateStr, today, formatWithComma, formatWithoutComma)) {
                         String storedDate = releasePrefs.getString(gameTitle, "");
 
                         if (!releaseDateStr.equals(storedDate)) {
@@ -169,8 +207,12 @@ public class WishlistCheckerWorker extends Worker {
                 }
             }
         } catch (IOException e) {
-            Log.e(TAG, "Failed to connect to Backloggd and parse wishlist.", e);
-            return Result.retry();
+            Log.e(TAG, "Failed to connect to Backloggd and parse wishlist (attempt " + getRunAttemptCount() + ").", e);
+            if (shouldRetryAttempt(getRunAttemptCount())) {
+                return Result.retry();
+            }
+            scheduleNextWorker(context);
+            return Result.failure();
         }
 
         scheduleNextWorker(context);
@@ -237,9 +279,9 @@ public class WishlistCheckerWorker extends Worker {
         return url.startsWith(BACKLOGGD_URL + "/") ? url : null;
     }
 
-    private boolean isReleasedToday(String releaseDateStr) {
-        SimpleDateFormat formatWithComma = new SimpleDateFormat("MMM dd, yyyy", Locale.ENGLISH);
-        SimpleDateFormat formatWithoutComma = new SimpleDateFormat("MMM dd yyyy", Locale.ENGLISH);
+    private static boolean isReleasedToday(String releaseDateStr, Calendar today,
+                                           SimpleDateFormat formatWithComma,
+                                           SimpleDateFormat formatWithoutComma) {
         Date releaseDate;
 
         try {
@@ -254,7 +296,6 @@ public class WishlistCheckerWorker extends Worker {
             }
         }
 
-        Calendar today = Calendar.getInstance();
         Calendar releaseCal = Calendar.getInstance();
         releaseCal.setTime(releaseDate);
 
@@ -265,18 +306,20 @@ public class WishlistCheckerWorker extends Worker {
 
     /** Hour of the daily reminder, 9 unless the user picked another time. */
     public static int getReminderHour(Context context) {
-        return PreferenceManager.getDefaultSharedPreferences(context).getInt(PREF_REMINDER_HOUR, 9);
+        int stored = PreferenceManager.getDefaultSharedPreferences(context).getInt(PREF_REMINDER_HOUR, 9);
+        return clamp(stored, 0, 23);
     }
 
     public static int getReminderMinute(Context context) {
-        return PreferenceManager.getDefaultSharedPreferences(context).getInt(PREF_REMINDER_MINUTE, 0);
+        int stored = PreferenceManager.getDefaultSharedPreferences(context).getInt(PREF_REMINDER_MINUTE, 0);
+        return clamp(stored, 0, 59);
     }
 
     /** Stores a new reminder time and moves the next check to it. */
     public static void setReminderTime(Context context, int hour, int minute) {
         PreferenceManager.getDefaultSharedPreferences(context).edit()
-                .putInt(PREF_REMINDER_HOUR, hour)
-                .putInt(PREF_REMINDER_MINUTE, minute)
+                .putInt(PREF_REMINDER_HOUR, clamp(hour, 0, 23))
+                .putInt(PREF_REMINDER_MINUTE, clamp(minute, 0, 59))
                 .apply();
         scheduleNextWorker(context);
     }
@@ -290,7 +333,7 @@ public class WishlistCheckerWorker extends Worker {
     public static void ensureScheduled(Context context) {
         Context appContext = context.getApplicationContext();
         // Looking at the waiting run reads WorkManager's database, so not on the main thread.
-        new Thread(() -> ensureScheduledNow(appContext)).start();
+        SCHEDULER_EXECUTOR.execute(() -> ensureScheduledNow(appContext));
     }
 
     @WorkerThread
@@ -308,17 +351,31 @@ public class WishlistCheckerWorker extends Worker {
             if (e instanceof InterruptedException) {
                 Thread.currentThread().interrupt();
             }
+            return;
         }
 
         if (waiting == null) {
             scheduleNextWorker(context, ExistingWorkPolicy.KEEP);
-        } else if (waiting.getState() == WorkInfo.State.ENQUEUED
-                && isMisplacedDailyRun(waiting.getTags().contains(TAG_DAILY), waiting.getRunAttemptCount(),
-                        waiting.getNextScheduleTimeMillis(), nextRunTime(context).getTimeInMillis(),
-                        System.currentTimeMillis())) {
-            Log.d(TAG, "The waiting daily check no longer falls on the reminder time.");
-            scheduleNextWorker(context, ExistingWorkPolicy.REPLACE);
+        } else if (waiting.getState() == WorkInfo.State.ENQUEUED) {
+            Calendar now = Calendar.getInstance();
+            long reminderMillis = nextRunTime(getReminderHour(context), getReminderMinute(context), now)
+                    .getTimeInMillis();
+            if (isMisplacedDailyRun(waiting.getTags().contains(TAG_DAILY), waiting.getRunAttemptCount(),
+                    waiting.getNextScheduleTimeMillis(), reminderMillis, now.getTimeInMillis())) {
+                Log.d(TAG, "The waiting daily check no longer falls on the reminder time.");
+                scheduleNextWorker(context, ExistingWorkPolicy.REPLACE);
+            }
         }
+    }
+
+    @VisibleForTesting
+    static boolean shouldRetryStatus(int statusCode, int runAttemptCount) {
+        return BackloggdRequest.isRetryableStatus(statusCode) && shouldRetryAttempt(runAttemptCount);
+    }
+
+    @VisibleForTesting
+    static boolean shouldRetryAttempt(int runAttemptCount) {
+        return runAttemptCount < MAX_RETRY_ATTEMPTS;
     }
 
     /**
@@ -337,23 +394,32 @@ public class WishlistCheckerWorker extends Worker {
         scheduleNextWorker(context, ExistingWorkPolicy.REPLACE);
     }
 
-    /** The next time the clock shows the reminder time: today if it is still ahead, else tomorrow. */
-    private static Calendar nextRunTime(Context context) {
-        Calendar nextRun = Calendar.getInstance();
-        nextRun.set(Calendar.HOUR_OF_DAY, getReminderHour(context));
-        nextRun.set(Calendar.MINUTE, getReminderMinute(context));
+    /** The next time the clock shows the reminder time: today if it is strictly ahead, else tomorrow. */
+    @VisibleForTesting
+    static Calendar nextRunTime(int hour, int minute, @NonNull Calendar now) {
+        Calendar nextRun = (Calendar) now.clone();
+        nextRun.set(Calendar.HOUR_OF_DAY, clamp(hour, 0, 23));
+        nextRun.set(Calendar.MINUTE, clamp(minute, 0, 59));
         nextRun.set(Calendar.SECOND, 0);
         nextRun.set(Calendar.MILLISECOND, 0);
 
-        if (nextRun.before(Calendar.getInstance())) {
+        if (!nextRun.after(now)) {
             nextRun.add(Calendar.DAY_OF_YEAR, 1);
         }
         return nextRun;
     }
 
+    private static int clamp(int value, int min, int max) {
+        return Math.max(min, Math.min(max, value));
+    }
+
     private static void scheduleNextWorker(Context context, ExistingWorkPolicy policy) {
-        Calendar nextRun = nextRunTime(context);
-        long delay = nextRun.getTimeInMillis() - System.currentTimeMillis();
+        Context appContext = context.getApplicationContext();
+        Calendar now = Calendar.getInstance();
+        int hour = getReminderHour(appContext);
+        int minute = getReminderMinute(appContext);
+        Calendar nextRun = nextRunTime(hour, minute, now);
+        long delay = Math.max(1L, nextRun.getTimeInMillis() - now.getTimeInMillis());
 
         OneTimeWorkRequest workRequest = new OneTimeWorkRequest.Builder(WishlistCheckerWorker.class)
                 .setInitialDelay(delay, TimeUnit.MILLISECONDS)
@@ -361,26 +427,12 @@ public class WishlistCheckerWorker extends Worker {
                 .addTag(TAG_DAILY)
                 .build();
 
-        WorkManager.getInstance(context).enqueueUniqueWork(
+        WorkManager.getInstance(appContext).enqueueUniqueWork(
                 WORK_NAME,
                 policy,
                 workRequest);
 
         Log.d(TAG, "Wishlist checker worker scheduled to run at " + nextRun.getTime()
                 + (policy == ExistingWorkPolicy.KEEP ? " unless a run is already waiting" : ""));
-    }
-
-    private static void scheduleRetry(Context context, long delay, TimeUnit unit) {
-        OneTimeWorkRequest workRequest = new OneTimeWorkRequest.Builder(WishlistCheckerWorker.class)
-                .setInitialDelay(delay, unit)
-                .setConstraints(NEEDS_NETWORK)
-                .build();
-
-        WorkManager.getInstance(context).enqueueUniqueWork(
-                WORK_NAME,
-                ExistingWorkPolicy.REPLACE, // Replace any existing retry
-                workRequest);
-
-        Log.d(TAG, "Wishlist checker worker retry scheduled in " + delay + " " + unit.toString().toLowerCase());
     }
 }

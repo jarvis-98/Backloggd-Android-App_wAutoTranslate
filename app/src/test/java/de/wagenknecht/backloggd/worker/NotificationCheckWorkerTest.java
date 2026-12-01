@@ -1,6 +1,7 @@
 package de.wagenknecht.backloggd.worker;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 
 import org.jsoup.Jsoup;
@@ -63,5 +64,27 @@ public class NotificationCheckWorkerTest {
         assertEquals(R.string.notification_title_default, NotificationCheckWorker.titleFor("fa-solid fa-rocket"));
         // Matches whole class names only, so fa-heart-crack is not a like.
         assertEquals(R.string.notification_title_default, NotificationCheckWorker.titleFor("fa-solid fa-heart-crack"));
+    }
+
+    @Test
+    public void parseIntervalMinutes_clampsInvalidAndPreservesNever() {
+        assertEquals(NotificationCheckWorker.INTERVAL_NEVER, NotificationCheckWorker.parseIntervalMinutes("-1"));
+        assertEquals(15L, NotificationCheckWorker.parseIntervalMinutes("15"));
+        assertEquals(60L, NotificationCheckWorker.parseIntervalMinutes("60"));
+        assertEquals(15L, NotificationCheckWorker.parseIntervalMinutes("5"));
+        assertEquals(15L, NotificationCheckWorker.parseIntervalMinutes("not-a-number"));
+        assertEquals(15L, NotificationCheckWorker.parseIntervalMinutes(null));
+    }
+
+    @Test
+    public void retryPolicy_stopsOnPermanentErrorsAndCapsAttempts() {
+        assertTrue(NotificationCheckWorker.shouldRetryStatus(503, 0));
+        assertTrue(NotificationCheckWorker.shouldRetryStatus(429, 2));
+        assertFalse(NotificationCheckWorker.shouldRetryStatus(503, NotificationCheckWorker.MAX_RETRY_ATTEMPTS));
+        assertFalse(NotificationCheckWorker.shouldRetryStatus(401, 0));
+        assertFalse(NotificationCheckWorker.shouldRetryStatus(404, 0));
+
+        assertTrue(NotificationCheckWorker.shouldRetryAttempt(0));
+        assertFalse(NotificationCheckWorker.shouldRetryAttempt(NotificationCheckWorker.MAX_RETRY_ATTEMPTS));
     }
 }

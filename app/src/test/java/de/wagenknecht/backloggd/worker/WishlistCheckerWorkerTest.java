@@ -8,7 +8,9 @@ import static org.junit.Assert.assertTrue;
 import org.jsoup.Jsoup;
 import org.junit.Test;
 
+import java.util.Calendar;
 import java.util.List;
+import java.util.TimeZone;
 
 public class WishlistCheckerWorkerTest {
 
@@ -138,5 +140,35 @@ public class WishlistCheckerWorkerTest {
         assertNull(WishlistCheckerWorker.nextPageUrl(Jsoup.parse(
                 page(column("A", "Dec 10, 2026", "a.jpg")) + pagination("https://example.com/?page=2"),
                 WISHLIST_URL)));
+    }
+
+    @Test
+    public void nextRunTime_picksSameDayWhenAheadOrNextDayWhenEqualOrPast() {
+        Calendar now = Calendar.getInstance(TimeZone.getTimeZone("UTC"));
+        now.set(2026, Calendar.DECEMBER, 1, 9, 0, 0);
+        now.set(Calendar.MILLISECOND, 0);
+
+        Calendar laterToday = WishlistCheckerWorker.nextRunTime(10, 30, now);
+        assertEquals(1, laterToday.get(Calendar.DAY_OF_MONTH));
+        assertEquals(10, laterToday.get(Calendar.HOUR_OF_DAY));
+        assertEquals(30, laterToday.get(Calendar.MINUTE));
+
+        Calendar exactSameTime = WishlistCheckerWorker.nextRunTime(9, 0, now);
+        assertEquals(2, exactSameTime.get(Calendar.DAY_OF_MONTH));
+        assertEquals(9, exactSameTime.get(Calendar.HOUR_OF_DAY));
+
+        Calendar clamped = WishlistCheckerWorker.nextRunTime(99, -5, now);
+        assertEquals(23, clamped.get(Calendar.HOUR_OF_DAY));
+        assertEquals(0, clamped.get(Calendar.MINUTE));
+    }
+
+    @Test
+    public void retryPolicy_stopsOnClientErrorsAndCapsAttempts() {
+        assertTrue(WishlistCheckerWorker.shouldRetryStatus(500, 0));
+        assertFalse(WishlistCheckerWorker.shouldRetryStatus(500, WishlistCheckerWorker.MAX_RETRY_ATTEMPTS));
+        assertFalse(WishlistCheckerWorker.shouldRetryStatus(401, 0));
+        assertFalse(WishlistCheckerWorker.shouldRetryStatus(404, 0));
+        assertTrue(WishlistCheckerWorker.shouldRetryAttempt(0));
+        assertFalse(WishlistCheckerWorker.shouldRetryAttempt(WishlistCheckerWorker.MAX_RETRY_ATTEMPTS));
     }
 }

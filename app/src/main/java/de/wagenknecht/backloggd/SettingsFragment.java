@@ -72,7 +72,8 @@ public class SettingsFragment extends PreferenceFragmentCompat {
         ListPreference notificationInterval = findPreference("notification_interval");
         if (notificationInterval != null) {
             notificationInterval.setOnPreferenceChangeListener((preference, newValue) -> {
-                NotificationCheckWorker.schedule(requireContext(), Long.parseLong((String) newValue));
+                long interval = NotificationCheckWorker.parseIntervalMinutes((String) newValue);
+                NotificationCheckWorker.schedule(requireContext(), interval);
                 return true;
             });
         }

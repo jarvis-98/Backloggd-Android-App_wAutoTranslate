@@ -385,7 +385,7 @@ public class MainActivity extends AppCompatActivity {
             }
         }
         askNotificationPermission();
-        NotificationCheckWorker.schedule(this);
+        NotificationCheckWorker.ensureScheduled(this);
         WishlistCheckerWorker.ensureScheduled(this);
 
         // A recreation, e.g. after a font size change or once the system killed the app in the
