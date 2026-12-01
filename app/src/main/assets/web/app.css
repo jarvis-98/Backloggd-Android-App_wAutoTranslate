@@ -20,3 +20,62 @@ body.app-show-search #navbarSupportedContent {
 body.app-show-search .navbar-nav { display: none !important; }
 body.app-show-search #add-a-game { display: none !important; }
 body.app-show-search .navbar-brand { display: none !important; }
+
+/* Per-item context menu button and popover injected into reviews/comments without a native menu. */
+.app-translate-menu-wrap {
+    position: relative !important;
+    display: inline-flex !important;
+    align-items: center !important;
+}
+.app-translate-menu-btn {
+    background: transparent !important;
+    border: 0 !important;
+    color: var(--back-text-secondary, #a1a1a1) !important;
+    padding: 4px 8px !important;
+    line-height: 1 !important;
+    cursor: pointer !important;
+    border-radius: 6px !important;
+    font-size: 1rem !important;
+}
+.app-translate-menu-btn:hover,
+.app-translate-menu-btn:focus-visible {
+    color: var(--back-text, #fafafa) !important;
+    background-color: var(--back-highlight, rgba(255, 255, 255, 0.08)) !important;
+    outline: none !important;
+}
+.app-translate-menu {
+    position: absolute !important;
+    right: 0 !important;
+    bottom: calc(100% + 4px) !important;
+    min-width: 144px !important;
+    padding: 4px 0 !important;
+    margin: 0 !important;
+    background-color: var(--back-secondary, #1f2430) !important;
+    border: 1px solid var(--back-field-border, rgba(255, 255, 255, 0.16)) !important;
+    border-radius: 8px !important;
+    box-shadow: 0 6px 18px rgba(0, 0, 0, 0.45) !important;
+    z-index: 1050 !important;
+    display: none !important;
+}
+.app-translate-menu.open {
+    display: block !important;
+}
+.app-translate-menu-item {
+    display: flex !important;
+    align-items: center !important;
+    gap: 8px !important;
+    width: 100% !important;
+    padding: 8px 12px !important;
+    background: transparent !important;
+    border: 0 !important;
+    color: var(--back-text, #fafafa) !important;
+    font-size: 0.875rem !important;
+    text-align: left !important;
+    white-space: nowrap !important;
+    cursor: pointer !important;
+}
+.app-translate-menu-item:hover,
+.app-translate-menu-item:focus-visible {
+    background-color: var(--back-interact, rgba(255, 255, 255, 0.12)) !important;
+    outline: none !important;
+}

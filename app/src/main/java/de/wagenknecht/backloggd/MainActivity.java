@@ -171,7 +171,7 @@ public class MainActivity extends AppCompatActivity {
             String targetLang = AutoTranslate.getTargetLanguage(MainActivity.this);
             AutoTranslate.translateBatchAsync(textsJson, targetLang, translationsJson ->
                     myWeb.post(() -> {
-                        if (isFinishing() || isDestroyed() || !AutoTranslate.isEnabled(MainActivity.this)) {
+                        if (isFinishing() || isDestroyed()) {
                             return;
                         }
                         String url = myWeb.getUrl();
@@ -197,9 +197,7 @@ public class MainActivity extends AppCompatActivity {
         }
         myWeb.evaluateJavascript(scripts.injectStyle, null);
         keepUsernameInStep(myWeb, Uri.parse(url));
-        if (AutoTranslate.isEnabled(this)) {
-            startPageTranslation();
-        }
+        initPageTranslator();
     }
 
     private final ActivityResultLauncher<String> requestPermissionLauncher = registerForActivityResult(
@@ -338,9 +336,7 @@ public class MainActivity extends AppCompatActivity {
                     view.evaluateJavascript(scripts.watchPage, null);
                     if (!receivedError) {
                         keepUsernameInStep(view, Uri.parse(url));
-                        if (AutoTranslate.isEnabled(MainActivity.this)) {
-                            startPageTranslation();
-                        }
+                        initPageTranslator();
                     }
                     if (pendingPostLaunchAction != null && !receivedError) {
                         runPendingPostLaunchActionWhenReady(view);
@@ -951,21 +947,33 @@ public class MainActivity extends AppCompatActivity {
         }
     }
 
-    private void startPageTranslation() {
+    private void initPageTranslator() {
         String url = myWeb.getUrl();
         if (url == null || !BackloggdUrls.isBackloggdHost(Uri.parse(url))) {
             return;
         }
+        String labelsJson = "{\"translate\":" + JSONObject.quote(getString(R.string.translate_action))
+                + ",\"showOriginal\":" + JSONObject.quote(getString(R.string.translate_show_original))
+                + ",\"translating\":" + JSONObject.quote(getString(R.string.translate_in_progress)) + "}";
         myWeb.evaluateJavascript(scripts.translatePage, null);
         myWeb.evaluateJavascript(
-                "window.__backloggdTranslate&&window.__backloggdTranslate.start("
-                        + JSONObject.quote(translateToken) + ");",
+                "window.__backloggdTranslate&&window.__backloggdTranslate.init("
+                        + JSONObject.quote(translateToken) + ","
+                        + AutoTranslate.isEnabled(this) + ","
+                        + labelsJson + ");",
+                null);
+    }
+
+    private void startPageTranslation() {
+        initPageTranslator();
+        myWeb.evaluateJavascript(
+                "window.__backloggdTranslate&&window.__backloggdTranslate.setAutoEnabled(true);",
                 null);
     }
 
     private void restorePageTranslation() {
         myWeb.evaluateJavascript(
-                "window.__backloggdTranslate&&window.__backloggdTranslate.restore();",
+                "window.__backloggdTranslate&&window.__backloggdTranslate.setAutoEnabled(false);",
                 null);
     }
 
