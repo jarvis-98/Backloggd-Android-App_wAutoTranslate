@@ -22,7 +22,9 @@ import android.os.Bundle;
 import android.os.Environment;
 import android.os.SystemClock;
 import android.util.Log;
+import android.view.ContextMenu;
 import android.view.HapticFeedbackConstants;
+import android.view.MenuItem;
 import android.view.View;
 import android.view.ViewGroup;
 import android.webkit.CookieManager;
@@ -67,6 +69,7 @@ import java.util.concurrent.Executor;
 import java.util.concurrent.Executors;
 
 import de.wagenknecht.backloggd.util.AppTheme;
+import de.wagenknecht.backloggd.util.AutoTranslate;
 import de.wagenknecht.backloggd.util.BackloggdUrls;
 import de.wagenknecht.backloggd.util.PageScripts;
 import de.wagenknecht.backloggd.util.SystemBars;
@@ -130,6 +133,10 @@ public class MainActivity extends AppCompatActivity {
     private PageScripts scripts;
     /** The theme this activity was created with; a different one in the settings recreates it. */
     private String appliedTheme;
+    /** Tracks the auto-translate setting so returning from Settings reloads if toggled. */
+    private boolean appliedAutoTranslate;
+    private static final int MENU_TOGGLE_TRANSLATE = 1;
+    private static final int MENU_RELOAD_PAGE = 2;
 
     /**
      * What the page may tell the app. Every frame sees it, ads included, so it only ever takes
@@ -154,11 +161,14 @@ public class MainActivity extends AppCompatActivity {
      */
     private void onTurboPageShown() {
         String url = myWeb.getUrl();
-        if (isDestroyed() || url == null || !BackloggdUrls.isBackloggdHost(Uri.parse(url))) {
+        if (isDestroyed() || !isBackloggdOrTranslatedPage(url)) {
             return;
         }
         myWeb.evaluateJavascript(scripts.injectStyle, null);
-        keepUsernameInStep(myWeb, Uri.parse(url));
+        Uri uri = Uri.parse(url);
+        if (BackloggdUrls.isBackloggdHost(uri)) {
+            keepUsernameInStep(myWeb, uri);
+        }
     }
 
     private final ActivityResultLauncher<String> requestPermissionLauncher = registerForActivityResult(
@@ -179,6 +189,7 @@ public class MainActivity extends AppCompatActivity {
         SplashScreen splashScreen = SplashScreen.installSplashScreen(this);
         // After the splash screen, which switches to the default app theme.
         appliedTheme = AppTheme.apply(this);
+        appliedAutoTranslate = AutoTranslate.isEnabled(this);
         super.onCreate(savedInstanceState);
         // Hold the splash until the first page is drawn, so the start never shows an empty WebView.
         long splashUntil = SystemClock.uptimeMillis() + SPLASH_MAX_MS;
@@ -230,6 +241,7 @@ public class MainActivity extends AppCompatActivity {
         myWeb.setHorizontalScrollBarEnabled(false);
         myWeb.setDownloadListener(this::startDownload);
         myWeb.addJavascriptInterface(new PageBridge(), "BackloggdApp");
+        registerForContextMenu(myWeb);
 
         retryButton.setOnClickListener(v -> {
             myWeb.setVisibility(View.VISIBLE);
@@ -242,7 +254,9 @@ public class MainActivity extends AppCompatActivity {
             @Override
             public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
                 Uri uri = request.getUrl();
-                if (BackloggdUrls.isBackloggdHost(uri)) {
+                if (BackloggdUrls.isBackloggdHost(uri)
+                        || (AutoTranslate.isEnabled(MainActivity.this)
+                        && AutoTranslate.isAllowedProxyUrl(uri.toString()))) {
                     return false;
                 }
 
@@ -265,7 +279,7 @@ public class MainActivity extends AppCompatActivity {
                 super.onPageCommitVisible(view, url);
                 firstPageShown = true;
                 // Earlier than onPageFinished, so the hidden parts of the site do not flash up.
-                if (url != null && BackloggdUrls.isBackloggdHost(Uri.parse(url))) {
+                if (isBackloggdOrTranslatedPage(url)) {
                     view.evaluateJavascript(scripts.injectStyle, null);
                 }
             }
@@ -289,10 +303,10 @@ public class MainActivity extends AppCompatActivity {
                     myWeb.setVisibility(View.VISIBLE);
                     errorLayout.setVisibility(View.GONE);
                 }
-                if (url != null && BackloggdUrls.isBackloggdHost(Uri.parse(url))) {
+                if (isBackloggdOrTranslatedPage(url)) {
                     view.evaluateJavascript(scripts.injectStyle, null);
                     view.evaluateJavascript(scripts.watchPage, null);
-                    if (!receivedError) {
+                    if (!receivedError && BackloggdUrls.isBackloggdHost(Uri.parse(url))) {
                         keepUsernameInStep(view, Uri.parse(url));
                     }
                     if (pendingPostLaunchAction != null && !receivedError) {
@@ -379,6 +393,7 @@ public class MainActivity extends AppCompatActivity {
         // replace the page the user was on with the link or shortcut they opened back then.
         if (savedInstanceState == null) {
             handleIntent(getIntent());
+            maybeAskEnableAutoTranslate();
         } else {
             restorePage(savedInstanceState);
         }
@@ -397,15 +412,22 @@ public class MainActivity extends AppCompatActivity {
 
     private void restorePage(@NonNull Bundle savedInstanceState) {
         String url = savedInstanceState.getString(STATE_URL);
-        myWeb.loadUrl(BackloggdUrls.isSafeToLoad(url) ? url : BACKLOGGD_URL);
+        String unwrapped = AutoTranslate.unwrapBackloggdUrl(url);
+        loadBackloggdUrl(BackloggdUrls.isSafeToLoad(unwrapped) ? unwrapped : BACKLOGGD_URL);
     }
 
-    /** Back from the app settings, where the theme may have changed. */
+    /** Back from the app settings, where the theme or auto-translate setting may have changed. */
     @Override
     protected void onRestart() {
         super.onRestart();
         if (!appliedTheme.equals(AppTheme.get(this))) {
             recreate();
+            return;
+        }
+        boolean autoTranslate = AutoTranslate.isEnabled(this);
+        if (appliedAutoTranslate != autoTranslate) {
+            appliedAutoTranslate = autoTranslate;
+            reloadWithTranslatePreference();
         }
     }
 
@@ -446,7 +468,7 @@ public class MainActivity extends AppCompatActivity {
 
         if (Intent.ACTION_VIEW.equals(action) && data != null) {
             if (BackloggdUrls.isSafeToLoad(data.toString())) {
-                myWeb.loadUrl(data.toString());
+                loadBackloggdUrl(data.toString());
                 return;
             }
             Log.w(TAG, "Ignoring a link that is not a Backloggd page: " + data);
@@ -455,7 +477,7 @@ public class MainActivity extends AppCompatActivity {
             String urlToLoad = intent.getStringExtra("urlToLoad");
             intent.removeExtra("urlToLoad");
             if (BackloggdUrls.isSafeToLoad(urlToLoad)) {
-                myWeb.loadUrl(urlToLoad);
+                loadBackloggdUrl(urlToLoad);
                 return;
             }
             Log.w(TAG, "Ignoring urlToLoad that is not a Backloggd page: " + urlToLoad);
@@ -467,17 +489,17 @@ public class MainActivity extends AppCompatActivity {
             if (myWeb.getUrl() == null && ("log_game".equals(postLaunchAction) || "search".equals(postLaunchAction))) {
                 // A launcher shortcut starts with an empty WebView; these act on the loaded page.
                 pendingPostLaunchAction = postLaunchAction;
-                myWeb.loadUrl(BACKLOGGD_URL);
+                loadBackloggdUrl(BACKLOGGD_URL);
                 return;
             }
             runPostLaunchAction(postLaunchAction);
             if (myWeb.getUrl() == null && "more".equals(postLaunchAction)) {
-                myWeb.loadUrl(BACKLOGGD_URL);
+                loadBackloggdUrl(BACKLOGGD_URL);
             }
             return;
         }
         if (myWeb.getUrl() == null) {
-            myWeb.loadUrl(BACKLOGGD_URL);
+            loadBackloggdUrl(BACKLOGGD_URL);
         }
     }
 
@@ -485,7 +507,7 @@ public class MainActivity extends AppCompatActivity {
         if (action == null) return;
         switch (action) {
             case "home":
-                myWeb.loadUrl(BACKLOGGD_URL);
+                loadBackloggdUrl(BACKLOGGD_URL);
                 break;
             case "log_game":
                 myWeb.evaluateJavascript(scripts.logGame, null);
@@ -494,7 +516,7 @@ public class MainActivity extends AppCompatActivity {
                 triggerSearch();
                 break;
             case "profile":
-                withUsername(u -> myWeb.loadUrl(BackloggdUrls.profile(u)));
+                withUsername(u -> loadBackloggdUrl(BackloggdUrls.profile(u)));
                 break;
             case "more":
                 drawerLayout.openDrawer(GravityCompat.START);
@@ -555,13 +577,13 @@ public class MainActivity extends AppCompatActivity {
 
     private void openBottomNavItem(int id) {
         if (id == R.id.nav_home) {
-            myWeb.loadUrl(BACKLOGGD_URL);
+            loadBackloggdUrl(BACKLOGGD_URL);
         } else if (id == R.id.nav_log_game) {
             myWeb.evaluateJavascript(scripts.logGame, null);
         } else if (id == R.id.nav_search) {
             triggerSearch();
         } else if (id == R.id.nav_profile) {
-            withUsername(u -> myWeb.loadUrl(BackloggdUrls.profile(u)));
+            withUsername(u -> loadBackloggdUrl(BackloggdUrls.profile(u)));
         } else if (id == R.id.nav_more) {
             drawerLayout.openDrawer(GravityCompat.START);
         }
@@ -620,11 +642,11 @@ public class MainActivity extends AppCompatActivity {
             int id = item.getItemId();
             String section = profileSections.get(id);
             if (section != null) {
-                withUsername(u -> myWeb.loadUrl(BackloggdUrls.profileSection(u, section)));
+                withUsername(u -> loadBackloggdUrl(BackloggdUrls.profileSection(u, section)));
             } else if (id == R.id.drawer_notifications) {
-                myWeb.loadUrl(NOTIFICATION_URL);
+                loadBackloggdUrl(NOTIFICATION_URL);
             } else if (id == R.id.drawer_backloggd_settings) {
-                myWeb.loadUrl(BACKLOGGD_URL + "/settings/");
+                loadBackloggdUrl(BACKLOGGD_URL + "/settings/");
             } else if (id == R.id.drawer_app_settings) {
                 startActivity(new Intent(this, SettingsActivity.class));
             } else if (id == R.id.drawer_logout) {
@@ -650,7 +672,9 @@ public class MainActivity extends AppCompatActivity {
 
     private void updateBottomNavSelection(String url) {
         if (url == null || bottomNav == null) return;
-        Uri uri = Uri.parse(url);
+        String canonical = AutoTranslate.unwrapBackloggdUrl(url);
+        if (canonical == null) return;
+        Uri uri = Uri.parse(canonical);
         if (!BackloggdUrls.isBackloggdHost(uri)) return;
 
         String path = uri.getPath();
@@ -717,7 +741,7 @@ public class MainActivity extends AppCompatActivity {
                 .setItems(labels, (dialog, which) -> {
                     Uri uri = Uri.parse(ABOUT_LINKS[which].url);
                     if (BackloggdUrls.isBackloggdHost(uri)) {
-                        myWeb.loadUrl(uri.toString());
+                        loadBackloggdUrl(uri.toString());
                     } else {
                         openExternally(uri);
                     }
@@ -868,5 +892,77 @@ public class MainActivity extends AppCompatActivity {
             Log.w(TAG, "No app can handle " + uri, e);
             showMessage(R.string.no_app_for_link);
         }
+    }
+
+    private void loadBackloggdUrl(@Nullable String url) {
+        String target = AutoTranslate.unwrapBackloggdUrl(url);
+        if (target == null) {
+            target = BACKLOGGD_URL;
+        }
+        myWeb.loadUrl(AutoTranslate.isEnabled(this) ? AutoTranslate.proxyUrl(target) : target);
+    }
+
+    private void reloadWithTranslatePreference() {
+        loadBackloggdUrl(myWeb.getUrl());
+    }
+
+    private boolean isBackloggdOrTranslatedPage(@Nullable String url) {
+        if (url == null) {
+            return false;
+        }
+        return BackloggdUrls.isBackloggdHost(Uri.parse(url))
+                || (AutoTranslate.isEnabled(this) && AutoTranslate.isTranslatedBackloggdPage(url));
+    }
+
+    private void maybeAskEnableAutoTranslate() {
+        if (AutoTranslate.hasUserChoice(this)) {
+            return;
+        }
+        new MaterialAlertDialogBuilder(this)
+                .setTitle(R.string.auto_translate_dialog_title)
+                .setMessage(R.string.auto_translate_dialog_message)
+                .setPositiveButton(R.string.auto_translate_enable, (dialog, which) -> {
+                    AutoTranslate.setEnabled(this, true);
+                    appliedAutoTranslate = true;
+                    snackbar(getString(R.string.auto_translate_enabled_message)).show();
+                    reloadWithTranslatePreference();
+                })
+                .setNegativeButton(R.string.auto_translate_disable, (dialog, which) -> {
+                    AutoTranslate.setEnabled(this, false);
+                    appliedAutoTranslate = false;
+                    snackbar(getString(R.string.auto_translate_disabled_message)).show();
+                })
+                .setCancelable(false)
+                .show();
+    }
+
+    @Override
+    public void onCreateContextMenu(ContextMenu menu, View v, ContextMenu.ContextMenuInfo menuInfo) {
+        if (v == myWeb) {
+            menu.setHeaderTitle(R.string.web_options_title);
+            boolean enabled = AutoTranslate.isEnabled(this);
+            menu.add(0, MENU_TOGGLE_TRANSLATE, 0,
+                    enabled ? R.string.disable_auto_translate : R.string.enable_auto_translate);
+            menu.add(0, MENU_RELOAD_PAGE, 1, R.string.reload_page);
+        }
+        super.onCreateContextMenu(menu, v, menuInfo);
+    }
+
+    @Override
+    public boolean onContextItemSelected(@NonNull MenuItem item) {
+        if (item.getItemId() == MENU_TOGGLE_TRANSLATE) {
+            boolean enabled = !AutoTranslate.isEnabled(this);
+            AutoTranslate.setEnabled(this, enabled);
+            appliedAutoTranslate = enabled;
+            snackbar(getString(enabled
+                    ? R.string.auto_translate_enabled_message
+                    : R.string.auto_translate_disabled_message)).show();
+            reloadWithTranslatePreference();
+            return true;
+        } else if (item.getItemId() == MENU_RELOAD_PAGE) {
+            myWeb.reload();
+            return true;
+        }
+        return super.onContextItemSelected(item);
     }
 }

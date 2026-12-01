@@ -44,6 +44,19 @@
 
     <PreferenceCategory
         app:iconSpaceReserved="false"
+        app:title="@string/pref_category_translation">
+
+        <SwitchPreferenceCompat
+            app:iconSpaceReserved="false"
+            app:key="auto_translate_enabled"
+            app:title="@string/pref_auto_translate_title"
+            app:summary="@string/pref_auto_translate_summary"
+            app:defaultValue="false" />
+
+    </PreferenceCategory>
+
+    <PreferenceCategory
+        app:iconSpaceReserved="false"
         app:title="@string/pref_category_about">
 
         <Preference

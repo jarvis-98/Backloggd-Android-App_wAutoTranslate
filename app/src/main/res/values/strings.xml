@@ -81,6 +81,19 @@
     <string name="pref_category_wishlist">Wishlist Release Notification</string>
     <string name="pref_reminder_time_title">Reminder Time</string>
     <string name="pref_reminder_time_summary">Set the time for the daily reminder (default 9:00)</string>
+    <string name="pref_category_translation">Translation</string>
+    <string name="pref_auto_translate_title">Auto-translate to English</string>
+    <string name="pref_auto_translate_summary">Load Backloggd through Google Translate web proxy.</string>
+    <string name="auto_translate_dialog_title">Auto-translate</string>
+    <string name="auto_translate_dialog_message">Enable automatic translation to English using Google Translate when foreign content is detected? This uses the Google Translate web UI.</string>
+    <string name="auto_translate_enable">Enable</string>
+    <string name="auto_translate_disable">Don\'t enable</string>
+    <string name="auto_translate_enabled_message">Auto-translate enabled</string>
+    <string name="auto_translate_disabled_message">Auto-translate disabled</string>
+    <string name="web_options_title">Web options</string>
+    <string name="enable_auto_translate">Enable Auto-translate</string>
+    <string name="disable_auto_translate">Disable Auto-translate</string>
+    <string name="reload_page">Reload page</string>
     <string name="pref_category_about">About</string>
     <string name="pref_developer_title">Developer</string>
     <string name="pref_developer_summary" translatable="false">Tysk</string>
